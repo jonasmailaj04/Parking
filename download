@@ -1,0 +1,260 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { toast } from 'react-toastify';
+import API from '../services/api';
+import entityConfig from '../services/entityConfig';
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>{title}</h3>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function DynamicField({ field, value, onChange, dynamicOptions }) {
+  const options = dynamicOptions[field.endpoint] || [];
+
+  if (field.type === 'select') {
+    return (
+      <select value={value || ''} onChange={e => onChange(field.name, e.target.value)} required={field.required}>
+        <option value="">-- Zgjidhni --</option>
+        {field.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    );
+  }
+  if (field.type === 'select_dynamic') {
+    return (
+      <select value={value || ''} onChange={e => onChange(field.name, e.target.value)} required={field.required}>
+        <option value="">{field.required ? '-- Zgjidhni --' : '-- Asnjë --'}</option>
+        {options.map(o => (
+          <option key={o[field.valueField]} value={o[field.valueField]}>
+            {field.labelField2 ? `${o[field.labelField]} ${o[field.labelField2]}` : o[field.labelField]}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (field.type === 'textarea') {
+    return (
+      <textarea
+        value={value || ''}
+        onChange={e => onChange(field.name, e.target.value)}
+        required={field.required}
+        placeholder={field.placeholder || ''}
+        rows={3}
+      />
+    );
+  }
+  return (
+    <input
+      type={field.type}
+      value={value || ''}
+      onChange={e => onChange(field.name, e.target.value)}
+      required={field.required}
+      placeholder={field.placeholder || ''}
+    />
+  );
+}
+
+export default function CRUDPage({ entity }) {
+  const config = entityConfig[entity];
+  const [data, setData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({});
+  const [dynamicOptions, setDynamicOptions] = useState({});
+  const [search, setSearch] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(null);
+
+  // Load dynamic options
+  useEffect(() => {
+    const endpoints = config.fields
+      .filter(f => f.type === 'select_dynamic')
+      .map(f => f.endpoint);
+    const unique = [...new Set(endpoints)];
+    Promise.all(unique.map(ep => API.get(ep).then(r => [ep, r.data]))).then(results => {
+      const opts = {};
+      results.forEach(([ep, d]) => opts[ep] = d);
+      setDynamicOptions(opts);
+    }).catch(() => {});
+  }, [entity]);
+
+  const loadData = useCallback(() => {
+    setLoading(true);
+    API.get(config.endpoint)
+      .then(r => setData(r.data))
+      .catch(() => toast.error('Gabim gjatë ngarkimit të të dhënave'))
+      .finally(() => setLoading(false));
+  }, [config.endpoint]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm({});
+    setShowModal(true);
+  };
+
+  const openEdit = (row) => {
+    setEditing(row);
+    const f = {};
+    config.fields.forEach(field => {
+      // For datetime-local, format the value
+      if (field.type === 'datetime-local' && row[field.name]) {
+        f[field.name] = new Date(row[field.name]).toISOString().slice(0, 16);
+      } else {
+        f[field.name] = row[field.name] ?? '';
+      }
+    });
+    setForm(f);
+    setShowModal(true);
+  };
+
+  const handleChange = (name, value) => setForm(prev => ({ ...prev, [name]: value }));
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      if (editing) {
+        await API.put(`${config.endpoint}/${editing.id}`, form);
+        toast.success('U përditësua me sukses!');
+      } else {
+        await API.post(config.endpoint, form);
+        toast.success('U krijua me sukses!');
+      }
+      setShowModal(false);
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Gabim gjatë ruajtjes');
+    }
+  };
+
+  const handleDelete = async (id) => {
+    try {
+      await API.delete(`${config.endpoint}/${id}`);
+      toast.success('U fshi me sukses!');
+      setConfirmDelete(null);
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Gabim gjatë fshirjes');
+    }
+  };
+
+  const filteredData = data.filter(row =>
+    config.columns.some(col =>
+      String(row[col] || '').toLowerCase().includes(search.toLowerCase())
+    )
+  );
+
+  const formatCell = (row, col) => {
+    const val = row[col];
+    if (val === null || val === undefined) return '-';
+    if (typeof val === 'boolean' || val === 0 || val === 1) return val ? '✅' : '❌';
+    if (col.includes('data') || col === 'hyrja' || col === 'dalja' || col === 'created_at') {
+      if (val) return new Date(val).toLocaleString('sq-AL', { dateStyle: 'short', timeStyle: 'short' });
+    }
+    if (col === 'statusi') {
+      const statusColors = {
+        aktiv: '#10b981', lire: '#10b981', hapur: '#10b981', paguar: '#10b981',
+        zene: '#ef4444', papaguar: '#f59e0b', rezervuar: '#f59e0b',
+        perfunduar: '#6b7280', mbyllur: '#6b7280', anuluar: '#ef4444',
+        skaduar: '#ef4444', defekt: '#ef4444', ne_process: '#f59e0b', zgjidhur: '#10b981'
+      };
+      return <span className="badge" style={{ background: statusColors[val] || '#6b7280' }}>{val}</span>;
+    }
+    return String(val).length > 50 ? String(val).slice(0, 50) + '...' : val;
+  };
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{config.title}</h1>
+          <p className="page-subtitle">{filteredData.length} rekorde</p>
+        </div>
+        <button className="btn-primary" onClick={openCreate}>+ Shto të Ri</button>
+      </div>
+
+      <div className="toolbar">
+        <input
+          className="search-input"
+          placeholder="🔍 Kërko..."
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+        />
+        <button className="btn-secondary" onClick={loadData}>🔄 Rifitëso</button>
+      </div>
+
+      {loading ? (
+        <div className="loading">Duke ngarkuar...</div>
+      ) : (
+        <div className="table-container">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                {config.columnLabels.map((label, i) => <th key={i}>{label}</th>)}
+                <th>Veprimet</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredData.length === 0 ? (
+                <tr><td colSpan={config.columns.length + 2} className="empty-row">Nuk u gjetën rekorde</td></tr>
+              ) : (
+                filteredData.map((row, i) => (
+                  <tr key={row.id}>
+                    <td className="row-num">{i + 1}</td>
+                    {config.columns.map(col => <td key={col}>{formatCell(row, col)}</td>)}
+                    <td className="actions">
+                      <button className="btn-edit" onClick={() => openEdit(row)}>✏️</button>
+                      <button className="btn-delete" onClick={() => setConfirmDelete(row.id)}>🗑️</button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showModal && (
+        <Modal title={editing ? 'Ndrysho Rekord' : 'Shto Rekord të Ri'} onClose={() => setShowModal(false)}>
+          <form onSubmit={handleSubmit}>
+            {config.fields.map(field => (
+              <div key={field.name} className="form-group">
+                <label>{field.label}{field.required && <span className="required">*</span>}</label>
+                <DynamicField
+                  field={field}
+                  value={form[field.name]}
+                  onChange={handleChange}
+                  dynamicOptions={dynamicOptions}
+                />
+              </div>
+            ))}
+            <div className="form-actions">
+              <button type="button" className="btn-secondary" onClick={() => setShowModal(false)}>Anulo</button>
+              <button type="submit" className="btn-primary">{editing ? '💾 Ruaj' : '➕ Krijo'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {confirmDelete && (
+        <Modal title="⚠️ Konfirmo Fshirjen" onClose={() => setConfirmDelete(null)}>
+          <p>A jeni i sigurt që dëshironi ta fshini këtë rekord?</p>
+          <div className="form-actions">
+            <button className="btn-secondary" onClick={() => setConfirmDelete(null)}>Jo, Anulo</button>
+            <button className="btn-delete-confirm" onClick={() => handleDelete(confirmDelete)}>Po, Fshije</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

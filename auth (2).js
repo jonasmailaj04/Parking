@@ -1,0 +1,6 @@
+DB_HOST=localhost
+DB_USER=root
+DB_PASSWORD=your_password
+DB_NAME=parking_db
+JWT_SECRET=parking_secret_key_2024
+PORT=5000
